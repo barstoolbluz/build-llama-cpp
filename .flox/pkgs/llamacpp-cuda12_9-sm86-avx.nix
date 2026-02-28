@@ -1,0 +1,3 @@
+# llama.cpp for NVIDIA A40, RTX 3090 (SM86) — AVX — CUDA 12.9 (driver 560+)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "86"; isa = "avx"; cudaVersion = "12_9"; }

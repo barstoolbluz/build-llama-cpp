@@ -1,0 +1,119 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code when working with code in this repository.
+
+## Project Overview
+
+This is a Flox-based repository that packages llama.cpp with per-architecture optimization. It uses a **parametric builder** pattern: a single `mkLlamaCpp.nix` function with lookup tables, where each variant file is a 3-line thin wrapper. All 102 variants coexist on a single branch.
+
+## Architecture
+
+### Parametric Builder Pattern
+
+```
+.flox/pkgs/lib/
+├── mkLlamaCpp.nix      # Single parametric builder function
+├── cpu-isa.nix         # 7 ISA definitions (5 x86_64 + 2 aarch64)
+├── gpu-metadata.nix    # 9 SM architectures with capabilities and GPU names
+└── cuda-metadata.nix   # CUDA version → overlay name, min driver
+
+.flox/pkgs/
+├── llamacpp-cuda*.nix  # 88 CUDA variant wrappers (3 lines each)
+├── llamacpp-cpu-*.nix  # 7 CPU variant wrappers (3 lines each)
+└── llamacpp-vulkan-*.nix # 7 Vulkan variant wrappers (3 lines each)
+```
+
+Each variant file is a 3-line wrapper:
+```nix
+# llama.cpp for NVIDIA H100/H200/L40S (SM90) — AVX2 — CUDA 12.9 (driver 560+)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "90"; isa = "avx2"; cudaVersion = "12_9"; }
+```
+
+### Variant Matrix (102 total)
+
+| Backend | Count | Description |
+|---------|-------|-------------|
+| CUDA    | 88    | SM61–SM120 × ISA × CUDA 12.9/12.8 |
+| CPU     | 7     | 5 x86_64 + 2 aarch64, OpenBLAS acceleration |
+| Vulkan  | 7     | 5 x86_64 + 2 aarch64, Vulkan GPU acceleration |
+
+### Naming Convention
+
+- CUDA: `llamacpp-cuda{12_9|12_8}-sm{XX}-{isa}`
+- CPU: `llamacpp-cpu-{isa}`
+- Vulkan: `llamacpp-vulkan-{isa}`
+
+### Matrix Constraints
+
+- SM61 (Pascal): restricted to `avx` and `avx2` ISAs only
+- SM103 (Blackwell Ultra): CUDA 12.9 only (no 12.8)
+- aarch64 ISAs only available for SM90, SM100, SM103
+
+## Common Commands
+
+```bash
+# Build a specific variant
+flox build llamacpp-cpu-avx2
+flox build llamacpp-cuda12_9-sm90-avx2
+flox build llamacpp-vulkan-avx512
+
+# Test built executable
+./result-llamacpp-cpu-avx2/bin/llama-cli --version
+
+# Regenerate variant files (after modifying lookup tables or constraints)
+bash scripts/generate-variants.sh
+
+# Count variants
+ls .flox/pkgs/llamacpp-*.nix | wc -l
+
+# Publish a variant
+flox publish llamacpp-cpu-avx2
+flox publish -o myorg llamacpp-cuda12_9-sm90-avx2
+```
+
+## Development Guidelines
+
+### Updating llama.cpp Version
+
+Update the nixpkgs pin in `.flox/pkgs/lib/mkLlamaCpp.nix` — the single `builtins.fetchTarball` URL. All 102 variants automatically use the new version.
+
+### Adding a New SM Architecture
+
+1. Add entry to `.flox/pkgs/lib/gpu-metadata.nix`
+2. Update `scripts/generate-variants.sh` arrays (`ALL_SMS`, etc.)
+3. Run `bash scripts/generate-variants.sh`
+4. `git add .flox/pkgs/llamacpp-*.nix`
+
+### Adding a New ISA
+
+1. Add entry to `.flox/pkgs/lib/cpu-isa.nix`
+2. Update `scripts/generate-variants.sh` ISA arrays
+3. Run `bash scripts/generate-variants.sh`
+4. `git add .flox/pkgs/llamacpp-*.nix`
+
+### Adding a New CUDA Version
+
+1. Add entry to `.flox/pkgs/lib/cuda-metadata.nix`
+2. Update `scripts/generate-variants.sh` CUDA arrays
+3. Run `bash scripts/generate-variants.sh`
+4. `git add .flox/pkgs/llamacpp-*.nix`
+
+### Modifying Build Logic
+
+Edit `.flox/pkgs/lib/mkLlamaCpp.nix` — changes apply to all 102 variants.
+
+## Key Design Decisions
+
+1. **Parametric builder**: All build logic in `mkLlamaCpp.nix`. Bug fix or feature = one file edit.
+2. **No Python dimension**: llama.cpp is C++. Override is just `llama-cpp.override { cudaSupport = true; }`.
+3. **Platform derived from ISA**: `cpu-isa.nix` includes `platform`, so variant files don't specify it.
+4. **Matrix constraints at generation time**: `generate-variants.sh` skips invalid combos. Builder trusts generated files.
+5. **Same nixpkgs pin as build-vllm**: `0182a36` for consistency.
+
+## Commit Message Conventions
+
+- Package updates: `llamacpp: update nixpkgs pin to <hash>`
+- New variants: `llamacpp: add SM{XX} variants`
+- Builder changes: `mkLlamaCpp: <description>`
+- Infrastructure: `scripts:`, `manifest:`, etc.
