@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 ## Project Overview
 
-This is a Flox-based repository that packages llama.cpp with per-architecture optimization. It uses a **parametric builder** pattern: a single `mkLlamaCpp.nix` function with lookup tables, where each variant file is a 3-line thin wrapper. All 102 variants coexist on a single branch.
+This is a Flox-based repository that packages llama.cpp with per-architecture optimization. It uses a **parametric builder** pattern: a single `mkLlamaCpp.nix` function with lookup tables, where each variant file is a 3-line thin wrapper. All 204 variants (102 pinned + 102 latest) coexist on a single branch.
 
 ## Architecture
 
@@ -18,31 +18,49 @@ This is a Flox-based repository that packages llama.cpp with per-architecture op
 └── cuda-metadata.nix   # CUDA version → overlay name, min driver
 
 .flox/pkgs/
-├── llamacpp-cuda*.nix  # 88 CUDA variant wrappers (3 lines each)
-├── llamacpp-cpu-*.nix  # 7 CPU variant wrappers (3 lines each)
-└── llamacpp-vulkan-*.nix # 7 Vulkan variant wrappers (3 lines each)
+├── llamacpp-cuda*.nix         # 88 pinned CUDA variant wrappers (3 lines each)
+├── llamacpp-cpu-*.nix         # 7 pinned CPU variant wrappers (3 lines each)
+├── llamacpp-vulkan-*.nix      # 7 pinned Vulkan variant wrappers (3 lines each)
+├── llamacpp-latest-cuda*.nix  # 88 latest CUDA variant wrappers (3 lines each)
+├── llamacpp-latest-cpu-*.nix  # 7 latest CPU variant wrappers (3 lines each)
+└── llamacpp-latest-vulkan-*.nix # 7 latest Vulkan variant wrappers (3 lines each)
 ```
 
 Each variant file is a 3-line wrapper:
 ```nix
+# Pinned variant (uses nixpkgs llama-cpp version):
 # llama.cpp for NVIDIA H100/H200/L40S (SM90) — AVX2 — CUDA 12.9 (driver 560+)
 { pkgs ? import <nixpkgs> {} }:
 import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "90"; isa = "avx2"; cudaVersion = "12_9"; }
+
+# Latest variant (builds from git HEAD):
+# llama.cpp (git HEAD) for NVIDIA H100/H200/L40S (SM90) — AVX2 — CUDA 12.9 (driver 560+)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "90"; isa = "avx2"; cudaVersion = "12_9"; useLatestSource = true; }
 ```
 
-### Variant Matrix (102 total)
+### Variant Matrix (204 total = 102 pinned + 102 latest)
 
-| Backend | Count | Description |
-|---------|-------|-------------|
-| CUDA    | 88    | SM61–SM120 × ISA × CUDA 12.9/12.8 |
-| CPU     | 7     | 5 x86_64 + 2 aarch64, OpenBLAS acceleration |
-| Vulkan  | 7     | 5 x86_64 + 2 aarch64, Vulkan GPU acceleration |
+| Backend | Pinned | Latest | Description |
+|---------|--------|--------|-------------|
+| CUDA    | 88     | 88     | SM61–SM120 × ISA × CUDA 12.9/12.8 |
+| CPU     | 7      | 7      | 5 x86_64 + 2 aarch64, OpenBLAS acceleration |
+| Vulkan  | 7      | 7      | 5 x86_64 + 2 aarch64, Vulkan GPU acceleration |
+
+**Pinned variants** build the llama-cpp version from the nixpkgs pin (stable, reproducible).
+**Latest variants** build from llama.cpp git HEAD (bleeding-edge, inherently fragile — nixpkgs patches are skipped).
 
 ### Naming Convention
 
+Pinned (nixpkgs):
 - CUDA: `llamacpp-cuda{12_9|12_8}-sm{XX}-{isa}`
 - CPU: `llamacpp-cpu-{isa}`
 - Vulkan: `llamacpp-vulkan-{isa}`
+
+Latest (git HEAD):
+- CUDA: `llamacpp-latest-cuda{12_9|12_8}-sm{XX}-{isa}`
+- CPU: `llamacpp-latest-cpu-{isa}`
+- Vulkan: `llamacpp-latest-vulkan-{isa}`
 
 ### Matrix Constraints
 
@@ -53,10 +71,14 @@ import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "90"; isa = "avx2"; cudaVer
 ## Common Commands
 
 ```bash
-# Build a specific variant
+# Build a pinned variant
 flox build llamacpp-cpu-avx2
 flox build llamacpp-cuda12_9-sm90-avx2
 flox build llamacpp-vulkan-avx512
+
+# Build a latest (git HEAD) variant
+flox build llamacpp-latest-cpu-avx2
+flox build llamacpp-latest-cuda12_9-sm90-avx2
 
 # Test built executable
 ./result-llamacpp-cpu-avx2/bin/llama-cli --version
@@ -65,7 +87,8 @@ flox build llamacpp-vulkan-avx512
 bash scripts/generate-variants.sh
 
 # Count variants
-ls .flox/pkgs/llamacpp-*.nix | wc -l
+ls .flox/pkgs/llamacpp-*.nix | wc -l          # 204 total
+ls .flox/pkgs/llamacpp-latest-*.nix | wc -l   # 102 latest
 
 # Publish a variant
 flox publish llamacpp-cpu-avx2
@@ -76,7 +99,7 @@ flox publish -o myorg llamacpp-cuda12_9-sm90-avx2
 
 ### Updating llama.cpp Version
 
-Update the nixpkgs pin in `.flox/pkgs/lib/mkLlamaCpp.nix` — the single `builtins.fetchTarball` URL. All 102 variants automatically use the new version.
+Update the nixpkgs pin in `.flox/pkgs/lib/mkLlamaCpp.nix` — the single `builtins.fetchTarball` URL. All 102 pinned variants automatically use the new version. Latest variants are unaffected (they always fetch git HEAD).
 
 ### Adding a New SM Architecture
 
@@ -101,7 +124,7 @@ Update the nixpkgs pin in `.flox/pkgs/lib/mkLlamaCpp.nix` — the single `builti
 
 ### Modifying Build Logic
 
-Edit `.flox/pkgs/lib/mkLlamaCpp.nix` — changes apply to all 102 variants.
+Edit `.flox/pkgs/lib/mkLlamaCpp.nix` — changes apply to all 204 variants.
 
 ## Key Design Decisions
 
@@ -110,6 +133,7 @@ Edit `.flox/pkgs/lib/mkLlamaCpp.nix` — changes apply to all 102 variants.
 3. **Platform derived from ISA**: `cpu-isa.nix` includes `platform`, so variant files don't specify it.
 4. **Matrix constraints at generation time**: `generate-variants.sh` skips invalid combos. Builder trusts generated files.
 5. **Same nixpkgs pin as build-vllm**: `0182a36` for consistency.
+6. **Latest source via `useLatestSource`**: When true, `builtins.fetchGit` fetches llama.cpp master, overrides `src`/`version`, and clears `patches`. Nix is lazy — `fetchGit` is only evaluated for latest variants; pinned variants are unaffected.
 
 ## Commit Message Conventions
 

@@ -2,11 +2,12 @@
 # Creates optimized llama.cpp variants for CUDA, CPU-only (OpenBLAS), and Vulkan backends.
 #
 # Arguments:
-#   backend:     "cuda" | "cpu" | "vulkan"
-#   sm:          SM architecture number (e.g., "90") — required for CUDA
-#   isa:         CPU ISA key from cpu-isa.nix (e.g., "avx2", "armv9")
-#   cudaVersion: "12_9" | "12_8" — required for CUDA
-{ backend, sm ? null, isa, cudaVersion ? null }:
+#   backend:         "cuda" | "cpu" | "vulkan"
+#   sm:              SM architecture number (e.g., "90") — required for CUDA
+#   isa:             CPU ISA key from cpu-isa.nix (e.g., "avx2", "armv9")
+#   cudaVersion:     "12_9" | "12_8" — required for CUDA
+#   useLatestSource: if true, build from latest llama.cpp git HEAD instead of nixpkgs pin
+{ backend, sm ? null, isa, cudaVersion ? null, useLatestSource ? false }:
 
 let
   # ── Lookup tables ─────────────────────────────────────────────────────
@@ -26,11 +27,18 @@ let
   smMeta   = if isCuda then gpuMeta.${sm}    else null;
   cudaInfo = if isCuda then cudaMeta.${cudaVersion} else null;
 
+  # ── Latest source (only fetched when useLatestSource = true) ────────
+  latestSrc = builtins.fetchGit {
+    url = "https://github.com/ggml-org/llama.cpp";
+    ref = "master";
+  };
+
   # ── Variant naming ───────────────────────────────────────────────────
+  prefix = if useLatestSource then "llamacpp-latest" else "llamacpp";
   variantName =
-    if isCuda   then "llamacpp-cuda${cudaVersion}-sm${sm}-${isa}"
-    else if isVulkan then "llamacpp-vulkan-${isa}"
-    else "llamacpp-cpu-${isa}";
+    if isCuda   then "${prefix}-cuda${cudaVersion}-sm${sm}-${isa}"
+    else if isVulkan then "${prefix}-vulkan-${isa}"
+    else "${prefix}-cpu-${isa}";
 
   # ── Description ──────────────────────────────────────────────────────
   gpuDisplayName =
@@ -40,17 +48,18 @@ let
 
   cudaDisplayVersion = builtins.replaceStrings [ "_" ] [ "." ] cudaVersion;
 
+  sourceTag = if useLatestSource then " (git HEAD)" else "";
   description =
     if isCuda then
-      "llama.cpp for NVIDIA ${gpuDisplayName} (SM${sm}) — ${isaConfig.name} — CUDA ${cudaDisplayVersion} (driver ${cudaInfo.minDriver}+)"
+      "llama.cpp${sourceTag} for NVIDIA ${gpuDisplayName} (SM${sm}) — ${isaConfig.name} — CUDA ${cudaDisplayVersion} (driver ${cudaInfo.minDriver}+)"
     else if isVulkan then
-      "llama.cpp with Vulkan GPU acceleration — ${isaConfig.name}"
+      "llama.cpp${sourceTag} with Vulkan GPU acceleration — ${isaConfig.name}"
     else
-      "llama.cpp CPU-only with OpenBLAS — ${isaConfig.name}";
+      "llama.cpp${sourceTag} CPU-only with OpenBLAS — ${isaConfig.name}";
 
   # ── Pinned nixpkgs ──────────────────────────────────────────────────
   nixpkgs_pinned = import (builtins.fetchTarball {
-    url = "https://github.com/NixOS/nixpkgs/archive/0182a361324364ae3f436a63005877674cf45efb.tar.gz";
+    url = "https://github.com/NixOS/nixpkgs/archive/3143103d90a4715738aa7974377dce268617574d.tar.gz";
   }) ({
     config = {
       allowUnfree = true;
@@ -80,7 +89,11 @@ in
       inherit description;
       platforms = [ platform ];
     };
-  } // (if isCuda then {
+  } // (if useLatestSource then {
+    version = "latest-${builtins.substring 0 7 latestSrc.rev}";
+    src = latestSrc;
+    patches = [];
+  } else {}) // (if isCuda then {
     requiredSystemFeatures = [ "big-parallel" ];
     NIX_BUILD_CORES = 16;
   } else {}))

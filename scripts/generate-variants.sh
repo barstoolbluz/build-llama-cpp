@@ -4,10 +4,9 @@ set -euo pipefail
 # Generate all llama.cpp variant wrapper files.
 # Each file is 3 lines: comment, function arg, import call.
 #
-# Variant matrix (102 total):
-#   CUDA:   88 variants (SM61–SM120 × ISA × CUDA 12.9/12.8)
-#   CPU:     7 variants (5 x86_64 + 2 aarch64, OpenBLAS)
-#   Vulkan:  7 variants (5 x86_64 + 2 aarch64)
+# Variant matrix (204 total = 102 pinned + 102 latest):
+#   Pinned (nixpkgs):  102 variants (88 CUDA + 7 CPU + 7 Vulkan)
+#   Latest (git HEAD): 102 variants (same matrix, useLatestSource = true)
 
 PKGS_DIR="$(cd "$(dirname "$0")/../.flox/pkgs" && pwd)"
 
@@ -64,91 +63,111 @@ ALL_SMS=(61 75 80 86 89 90 100 103 120)
 
 count=0
 
-# ── Generate CUDA variants ────────────────────────────────────────────
-for sm in "${ALL_SMS[@]}"; do
-  # Determine allowed CUDA versions
-  if [[ "$sm" == "103" ]]; then
-    cuda_versions=("${SM103_CUDA_VERSIONS[@]}")
+# ── Generate variants for a given mode (pinned or latest) ─────────────
+# Usage: generate_variants "pinned" | generate_variants "latest"
+generate_variants() {
+  local mode="$1"
+
+  if [[ "$mode" == "latest" ]]; then
+    local name_prefix="llamacpp-latest"
+    local desc_prefix="llama.cpp (git HEAD)"
+    local extra_arg=" useLatestSource = true;"
   else
-    cuda_versions=("${CUDA_VERSIONS[@]}")
+    local name_prefix="llamacpp"
+    local desc_prefix="llama.cpp"
+    local extra_arg=""
   fi
 
-  for cuda_ver in "${cuda_versions[@]}"; do
-    # x86_64 ISAs (SM61 restricted to avx/avx2)
-    if [[ "$sm" == "61" ]]; then
-      isas=("${SM61_ISAS[@]}")
+  # ── CUDA variants ────────────────────────────────────────────────────
+  for sm in "${ALL_SMS[@]}"; do
+    # Determine allowed CUDA versions
+    if [[ "$sm" == "103" ]]; then
+      cuda_versions=("${SM103_CUDA_VERSIONS[@]}")
     else
-      isas=("${X86_ISAS[@]}")
+      cuda_versions=("${CUDA_VERSIONS[@]}")
     fi
 
-    for isa in "${isas[@]}"; do
-      file="$PKGS_DIR/llamacpp-cuda${cuda_ver}-sm${sm}-${isa}.nix"
-      cat > "$file" << EOF
-# llama.cpp for NVIDIA ${SM_GPU_NAMES[$sm]} (SM${sm}) — ${ISA_DISPLAY[$isa]} — CUDA ${CUDA_DISPLAY[$cuda_ver]} (driver ${CUDA_DRIVER[$cuda_ver]}+)
-{ pkgs ? import <nixpkgs> {} }:
-import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "${sm}"; isa = "${isa}"; cudaVersion = "${cuda_ver}"; }
-EOF
-      count=$((count + 1))
-    done
+    for cuda_ver in "${cuda_versions[@]}"; do
+      # x86_64 ISAs (SM61 restricted to avx/avx2)
+      if [[ "$sm" == "61" ]]; then
+        isas=("${SM61_ISAS[@]}")
+      else
+        isas=("${X86_ISAS[@]}")
+      fi
 
-    # aarch64 ISAs (only for SMs with ARM support)
-    if [[ -n "${SM_AARCH64_ISAS[$sm]:-}" ]]; then
-      read -ra arm_isas <<< "${SM_AARCH64_ISAS[$sm]}"
-      gpu_names="${SM_AARCH64_GPU_NAMES[$sm]}"
-
-      for isa in "${arm_isas[@]}"; do
-        file="$PKGS_DIR/llamacpp-cuda${cuda_ver}-sm${sm}-${isa}.nix"
+      for isa in "${isas[@]}"; do
+        file="$PKGS_DIR/${name_prefix}-cuda${cuda_ver}-sm${sm}-${isa}.nix"
         cat > "$file" << EOF
-# llama.cpp for NVIDIA ${gpu_names} (SM${sm}) — ${ISA_DISPLAY[$isa]} — CUDA ${CUDA_DISPLAY[$cuda_ver]} (driver ${CUDA_DRIVER[$cuda_ver]}+)
+# ${desc_prefix} for NVIDIA ${SM_GPU_NAMES[$sm]} (SM${sm}) — ${ISA_DISPLAY[$isa]} — CUDA ${CUDA_DISPLAY[$cuda_ver]} (driver ${CUDA_DRIVER[$cuda_ver]}+)
 { pkgs ? import <nixpkgs> {} }:
-import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "${sm}"; isa = "${isa}"; cudaVersion = "${cuda_ver}"; }
+import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "${sm}"; isa = "${isa}"; cudaVersion = "${cuda_ver}";${extra_arg} }
 EOF
         count=$((count + 1))
       done
-    fi
+
+      # aarch64 ISAs (only for SMs with ARM support)
+      if [[ -n "${SM_AARCH64_ISAS[$sm]:-}" ]]; then
+        read -ra arm_isas <<< "${SM_AARCH64_ISAS[$sm]}"
+        gpu_names="${SM_AARCH64_GPU_NAMES[$sm]}"
+
+        for isa in "${arm_isas[@]}"; do
+          file="$PKGS_DIR/${name_prefix}-cuda${cuda_ver}-sm${sm}-${isa}.nix"
+          cat > "$file" << EOF
+# ${desc_prefix} for NVIDIA ${gpu_names} (SM${sm}) — ${ISA_DISPLAY[$isa]} — CUDA ${CUDA_DISPLAY[$cuda_ver]} (driver ${CUDA_DRIVER[$cuda_ver]}+)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCpp.nix { backend = "cuda"; sm = "${sm}"; isa = "${isa}"; cudaVersion = "${cuda_ver}";${extra_arg} }
+EOF
+          count=$((count + 1))
+        done
+      fi
+    done
   done
-done
 
-# ── Generate CPU variants ─────────────────────────────────────────────
-for isa in "${X86_ISAS[@]}"; do
-  file="$PKGS_DIR/llamacpp-cpu-${isa}.nix"
-  cat > "$file" << EOF
-# llama.cpp CPU-only with OpenBLAS — ${ISA_DISPLAY[$isa]} (x86_64)
+  # ── CPU variants ─────────────────────────────────────────────────────
+  for isa in "${X86_ISAS[@]}"; do
+    file="$PKGS_DIR/${name_prefix}-cpu-${isa}.nix"
+    cat > "$file" << EOF
+# ${desc_prefix} CPU-only with OpenBLAS — ${ISA_DISPLAY[$isa]} (x86_64)
 { pkgs ? import <nixpkgs> {} }:
-import ./lib/mkLlamaCpp.nix { backend = "cpu"; isa = "${isa}"; }
+import ./lib/mkLlamaCpp.nix { backend = "cpu"; isa = "${isa}";${extra_arg} }
 EOF
-  count=$((count + 1))
-done
+    count=$((count + 1))
+  done
 
-for isa in "${AARCH64_ISAS[@]}"; do
-  file="$PKGS_DIR/llamacpp-cpu-${isa}.nix"
-  cat > "$file" << EOF
-# llama.cpp CPU-only with OpenBLAS — ${ISA_DISPLAY[$isa]} (aarch64)
+  for isa in "${AARCH64_ISAS[@]}"; do
+    file="$PKGS_DIR/${name_prefix}-cpu-${isa}.nix"
+    cat > "$file" << EOF
+# ${desc_prefix} CPU-only with OpenBLAS — ${ISA_DISPLAY[$isa]} (aarch64)
 { pkgs ? import <nixpkgs> {} }:
-import ./lib/mkLlamaCpp.nix { backend = "cpu"; isa = "${isa}"; }
+import ./lib/mkLlamaCpp.nix { backend = "cpu"; isa = "${isa}";${extra_arg} }
 EOF
-  count=$((count + 1))
-done
+    count=$((count + 1))
+  done
 
-# ── Generate Vulkan variants ──────────────────────────────────────────
-for isa in "${X86_ISAS[@]}"; do
-  file="$PKGS_DIR/llamacpp-vulkan-${isa}.nix"
-  cat > "$file" << EOF
-# llama.cpp with Vulkan GPU acceleration — ${ISA_DISPLAY[$isa]} (x86_64)
+  # ── Vulkan variants ──────────────────────────────────────────────────
+  for isa in "${X86_ISAS[@]}"; do
+    file="$PKGS_DIR/${name_prefix}-vulkan-${isa}.nix"
+    cat > "$file" << EOF
+# ${desc_prefix} with Vulkan GPU acceleration — ${ISA_DISPLAY[$isa]} (x86_64)
 { pkgs ? import <nixpkgs> {} }:
-import ./lib/mkLlamaCpp.nix { backend = "vulkan"; isa = "${isa}"; }
+import ./lib/mkLlamaCpp.nix { backend = "vulkan"; isa = "${isa}";${extra_arg} }
 EOF
-  count=$((count + 1))
-done
+    count=$((count + 1))
+  done
 
-for isa in "${AARCH64_ISAS[@]}"; do
-  file="$PKGS_DIR/llamacpp-vulkan-${isa}.nix"
-  cat > "$file" << EOF
-# llama.cpp with Vulkan GPU acceleration — ${ISA_DISPLAY[$isa]} (aarch64)
+  for isa in "${AARCH64_ISAS[@]}"; do
+    file="$PKGS_DIR/${name_prefix}-vulkan-${isa}.nix"
+    cat > "$file" << EOF
+# ${desc_prefix} with Vulkan GPU acceleration — ${ISA_DISPLAY[$isa]} (aarch64)
 { pkgs ? import <nixpkgs> {} }:
-import ./lib/mkLlamaCpp.nix { backend = "vulkan"; isa = "${isa}"; }
+import ./lib/mkLlamaCpp.nix { backend = "vulkan"; isa = "${isa}";${extra_arg} }
 EOF
-  count=$((count + 1))
-done
+    count=$((count + 1))
+  done
+}
+
+# ── Generate both pinned and latest variants ──────────────────────────
+generate_variants "pinned"
+generate_variants "latest"
 
 echo "Generated $count variant files"
