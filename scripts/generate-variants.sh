@@ -4,9 +4,9 @@ set -euo pipefail
 # Generate all llama.cpp variant wrapper files.
 # Each file is 3 lines: comment, function arg, import call.
 #
-# Variant matrix (204 total = 102 pinned + 102 latest):
-#   Pinned (nixpkgs):  102 variants (88 CUDA + 7 CPU + 7 Vulkan)
-#   Latest (git HEAD): 102 variants (same matrix, useLatestSource = true)
+# Variant matrix (392 total = 196 pinned + 196 latest):
+#   Pinned (nixpkgs):  196 variants (182 CUDA + 7 CPU + 7 Vulkan)
+#   Latest (git HEAD): 196 variants (same matrix, useLatestSource = true)
 
 PKGS_DIR="$(cd "$(dirname "$0")/../.flox/pkgs" && pwd)"
 
@@ -40,8 +40,8 @@ declare -A ISA_DISPLAY=(
 )
 
 # ── CUDA metadata ────────────────────────────────────────────────────
-declare -A CUDA_DRIVER=( [12_9]="560" [12_8]="550" )
-declare -A CUDA_DISPLAY=( [12_9]="12.9" [12_8]="12.8" )
+declare -A CUDA_DRIVER=( [12_9]="560" [12_8]="550" [13_0]="580" [13_1]="590" )
+declare -A CUDA_DISPLAY=( [12_9]="12.9" [12_8]="12.8" [13_0]="13.0" [13_1]="13.1" )
 
 # ── ISA lists ─────────────────────────────────────────────────────────
 X86_ISAS=(avx avx2 avx512 avx512bf16 avx512vnni)
@@ -56,8 +56,8 @@ declare -A SM_AARCH64_ISAS=(
 )
 
 # CUDA version constraints
-CUDA_VERSIONS=(12_9 12_8)
-SM103_CUDA_VERSIONS=(12_9)
+CUDA_VERSIONS=(12_9 12_8 13_0 13_1)
+SM103_CUDA_VERSIONS=(12_9 13_0 13_1)
 
 ALL_SMS=(61 75 80 86 89 90 100 103 120)
 

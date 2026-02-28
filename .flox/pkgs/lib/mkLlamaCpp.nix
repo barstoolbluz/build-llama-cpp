@@ -57,9 +57,14 @@ let
     else
       "llama.cpp${sourceTag} CPU-only with OpenBLAS — ${isaConfig.name}";
 
-  # ── Pinned nixpkgs ──────────────────────────────────────────────────
+  # ── Nixpkgs pin selection ───────────────────────────────────────────
+  defaultNixpkgsUrl = "https://github.com/NixOS/nixpkgs/archive/3143103d90a4715738aa7974377dce268617574d.tar.gz";
+  nixpkgsUrl = if isCuda && cudaInfo ? nixpkgsPin
+               then cudaInfo.nixpkgsPin
+               else defaultNixpkgsUrl;
+
   nixpkgs_pinned = import (builtins.fetchTarball {
-    url = "https://github.com/NixOS/nixpkgs/archive/3143103d90a4715738aa7974377dce268617574d.tar.gz";
+    url = nixpkgsUrl;
   }) ({
     config = {
       allowUnfree = true;
@@ -93,6 +98,28 @@ in
     version = "latest-${builtins.substring 0 7 latestSrc.rev}";
     src = latestSrc;
     patches = [];
+    # nixpkgs passes -DLLAMA_BUILD_NUMBER:STRING=<version> to CMake, which ends up
+    # as `int LLAMA_BUILD_NUMBER = <version>;` in build-info.cpp. A non-numeric
+    # version like "latest-05728db" causes a compile error. Override to 0 and inject
+    # the commit hash via LLAMA_BUILD_COMMIT instead.
+    cmakeFlags = (lib.filter (f: !(lib.hasPrefix "-DLLAMA_BUILD_NUMBER" f)
+                                && !(lib.hasPrefix "-DLLAMA_BUILD_COMMIT" f))
+                   (oldAttrs.cmakeFlags or []))
+      ++ [
+        (lib.cmakeFeature "LLAMA_BUILD_NUMBER" "0")
+        (lib.cmakeFeature "LLAMA_BUILD_COMMIT" (builtins.substring 0 7 latestSrc.rev))
+      ];
+    # nixpkgs postPatch deletes tools/server/public/index.html.gz (pre-built web UI)
+    # and preConfigure rebuilds it via npm. For latest-source variants we skip the
+    # npm rebuild (deps hash would be wrong) and use the pre-built assets from git.
+    postPatch = "";
+    # nixpkgs preConfigure reads a COMMIT file (from postFetch) and runs npm build.
+    # Neither exists in a fetchGit checkout. Replace entirely — keep ISA flags only.
+    # Commit is already injected via cmakeFlags above.
+    preConfigure = ''
+      export CXXFLAGS="${lib.concatStringsSep " " isaConfig.flags} $CXXFLAGS"
+      export CFLAGS="${lib.concatStringsSep " " isaConfig.flags} $CFLAGS"
+    '';
   } else {}) // (if isCuda then {
     requiredSystemFeatures = [ "big-parallel" ];
     NIX_BUILD_CORES = 16;
