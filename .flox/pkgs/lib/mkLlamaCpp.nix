@@ -1,13 +1,13 @@
 # Parametric llama.cpp builder
-# Creates optimized llama.cpp variants for CUDA, CPU-only (OpenBLAS), and Vulkan backends.
+# Creates optimized llama.cpp variants for CUDA, CPU-only (OpenBLAS), Vulkan, and Metal backends.
 #
 # Arguments:
-#   backend:         "cuda" | "cpu" | "vulkan"
+#   backend:         "cuda" | "cpu" | "vulkan" | "metal"
 #   sm:              SM architecture number (e.g., "90") — required for CUDA
-#   isa:             CPU ISA key from cpu-isa.nix (e.g., "avx2", "armv9")
+#   isa:             CPU ISA key from cpu-isa.nix (e.g., "avx2", "armv9") — null for Metal
 #   cudaVersion:     "12_9" | "12_8" — required for CUDA
 #   useLatestSource: if true, build from latest llama.cpp git HEAD instead of nixpkgs pin
-{ backend, sm ? null, isa, cudaVersion ? null, useLatestSource ? false }:
+{ backend, sm ? null, isa ? null, cudaVersion ? null, useLatestSource ? false }:
 
 let
   # ── Lookup tables ─────────────────────────────────────────────────────
@@ -16,12 +16,15 @@ let
   cudaMeta = import ./cuda-metadata.nix;
 
   # ── ISA configuration ────────────────────────────────────────────────
-  isaConfig = cpuISAs.${isa};
-  platform  = isaConfig.platform;
+  isaConfig = if isa != null then cpuISAs.${isa} else null;
+  platform  =
+    if isMetal then "aarch64-darwin"
+    else isaConfig.platform;
 
   # ── Backend flags ────────────────────────────────────────────────────
   isCuda   = backend == "cuda";
   isVulkan = backend == "vulkan";
+  isMetal  = backend == "metal";
 
   # ── CUDA-specific lookups ────────────────────────────────────────────
   smMeta   = if isCuda then gpuMeta.${sm}    else null;
@@ -38,6 +41,7 @@ let
   variantName =
     if isCuda   then "${prefix}-cuda${cudaVersion}-sm${sm}-${isa}"
     else if isVulkan then "${prefix}-vulkan-${isa}"
+    else if isMetal  then "${prefix}-darwin-metal"
     else "${prefix}-cpu-${isa}";
 
   # ── Description ──────────────────────────────────────────────────────
@@ -54,6 +58,8 @@ let
       "llama.cpp${sourceTag} for NVIDIA ${gpuDisplayName} (SM${sm}) — ${isaConfig.name} — CUDA ${cudaDisplayVersion} (driver ${cudaInfo.minDriver}+)"
     else if isVulkan then
       "llama.cpp${sourceTag} with Vulkan GPU acceleration — ${isaConfig.name}"
+    else if isMetal then
+      "llama.cpp${sourceTag} with Metal GPU acceleration — Apple Silicon"
     else
       "llama.cpp${sourceTag} CPU-only with OpenBLAS — ${isaConfig.name}";
 
@@ -82,13 +88,14 @@ in
   (nixpkgs_pinned.llama-cpp.override ({
     cudaSupport   = isCuda;
     vulkanSupport = isVulkan;
+    metalSupport  = isMetal;
   })).overrideAttrs (oldAttrs: {
     pname = variantName;
 
-    preConfigure = (oldAttrs.preConfigure or "") + ''
+    preConfigure = (oldAttrs.preConfigure or "") + (if isaConfig != null then ''
       export CXXFLAGS="${lib.concatStringsSep " " isaConfig.flags} $CXXFLAGS"
       export CFLAGS="${lib.concatStringsSep " " isaConfig.flags} $CFLAGS"
-    '';
+    '' else "");
 
     meta = oldAttrs.meta // {
       inherit description;
@@ -116,10 +123,10 @@ in
     # nixpkgs preConfigure reads a COMMIT file (from postFetch) and runs npm build.
     # Neither exists in a fetchGit checkout. Replace entirely — keep ISA flags only.
     # Commit is already injected via cmakeFlags above.
-    preConfigure = ''
+    preConfigure = if isaConfig != null then ''
       export CXXFLAGS="${lib.concatStringsSep " " isaConfig.flags} $CXXFLAGS"
       export CFLAGS="${lib.concatStringsSep " " isaConfig.flags} $CFLAGS"
-    '';
+    '' else "";
   } else {}) // (if isCuda then {
     requiredSystemFeatures = [ "big-parallel" ];
     NIX_BUILD_CORES = 16;

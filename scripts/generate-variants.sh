@@ -4,14 +4,14 @@ set -euo pipefail
 # Generate all llama.cpp variant wrapper files.
 # Each file is 3 lines: comment, function arg, import call.
 #
-# Variant matrix (392 total = 196 pinned + 196 latest):
-#   Pinned (nixpkgs):  196 variants (182 CUDA + 7 CPU + 7 Vulkan)
-#   Latest (git HEAD): 196 variants (same matrix, useLatestSource = true)
+# Variant matrix (396 total = 198 pinned + 198 latest):
+#   Pinned (nixpkgs):  198 variants (182 CUDA + 7 CPU + 7 Vulkan + 1 Metal + 1 default)
+#   Latest (git HEAD): 198 variants (same matrix, useLatestSource = true)
 
 PKGS_DIR="$(cd "$(dirname "$0")/../.flox/pkgs" && pwd)"
 
-# Clean existing variant files
-rm -f "$PKGS_DIR"/llamacpp-*.nix
+# Clean existing variant files (llamacpp.nix must be removed separately — glob doesn't match it)
+rm -f "$PKGS_DIR"/llamacpp.nix "$PKGS_DIR"/llamacpp-*.nix
 
 # ── GPU metadata ──────────────────────────────────────────────────────
 declare -A SM_CAPABILITY=(
@@ -164,10 +164,39 @@ import ./lib/mkLlamaCpp.nix { backend = "vulkan"; isa = "${isa}";${extra_arg} }
 EOF
     count=$((count + 1))
   done
+
+  # ── Metal variant (macOS aarch64-darwin) ─────────────────────────────
+  file="$PKGS_DIR/${name_prefix}-darwin-metal.nix"
+  cat > "$file" << EOF
+# ${desc_prefix} with Metal GPU acceleration — Apple Silicon (macOS aarch64)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCpp.nix { backend = "metal";${extra_arg} }
+EOF
+  count=$((count + 1))
 }
 
 # ── Generate both pinned and latest variants ──────────────────────────
 generate_variants "pinned"
 generate_variants "latest"
+
+# ── Generate default platform-detecting packages ─────────────────────
+generate_defaults() {
+  # Pinned default
+  cat > "$PKGS_DIR/llamacpp.nix" << 'EOF'
+# llama.cpp — platform-detecting default (CUDA fat binary / Metal / CPU)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCppDefault.nix {}
+EOF
+  count=$((count + 1))
+
+  # Latest default
+  cat > "$PKGS_DIR/llamacpp-latest.nix" << 'EOF'
+# llama.cpp (git HEAD) — platform-detecting default (CUDA fat binary / Metal / CPU)
+{ pkgs ? import <nixpkgs> {} }:
+import ./lib/mkLlamaCppDefault.nix { useLatestSource = true; }
+EOF
+  count=$((count + 1))
+}
+generate_defaults
 
 echo "Generated $count variant files"
